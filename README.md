@@ -21,7 +21,7 @@ courier-client-mihir/
 ├── .env.example
 ├── .gitignore
 ├── src/
-│   └── courier_client/
+│   └── requests_with_httpbin/
 │       └── __init__.py
 └── tests/
 ```
