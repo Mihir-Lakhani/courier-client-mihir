@@ -1,9 +1,11 @@
 import os
-from datetime import date
+from datetime import date, datetime
 
 import requests
 
-from courier_client.models import Shipment, ShipmentRequest
+from courier_client.errors import ShipmentNotFound
+from courier_client.models import Shipment, ShipmentRequest, Tracking
+
 
 class FastShipClient:
 
@@ -46,11 +48,9 @@ class FastShipClient:
         headers["Authorization"] = "Bearer ********"
         return headers
 
-    def create_shipment(self,
-                        request: ShipmentRequest,
-                        idempotency_key: str
+    def create_shipment(
+        self, request: ShipmentRequest, idempotency_key: str
     ) -> Shipment:
-
         """Book a shipment and return its details."""
 
         payload = {
@@ -81,14 +81,58 @@ class FastShipClient:
 
         data = response.json()
 
-
         return Shipment(
-            awb = data["awb"],
-            status= data["status"],
-            eta= date.fromisoformat(data["eta"]),
-
+            awb=data["awb"],
+            status=data["status"],
+            eta=date.fromisoformat(data["eta"]),
         )
 
+    def track(self, awb: str) -> Tracking:
+        """Return shipment status and the latest event as a Tracking object.
+
+        Raise ShipmentNotFound when the courier returns HTTP 404.
+        """
+
+        url = f"{self.base_url.rstrip('/')}/shipments/{awb}"
+
+        try:
+
+            tracking_response = self.session.get(
+                url=url, headers=self.session.headers, timeout=self.timeout
+            )
+
+        except requests.exceptions.Timeout:
+            raise TimeoutError("FastShip request timed out") from None
+        except requests.exceptions.ConnectionError:
+            raise ConnectionError("Could not connect to FastShip") from None
+
+        if tracking_response.status_code == 200:
+
+            data = tracking_response.json()
+
+            if data["events"]:
+                latest_event = data["events"][0]
+            else:
+                raise ValueError("There are no events in the Response")
+
+            for event in data["events"]:
+                if datetime.fromisoformat(latest_event["ts"]) < datetime.fromisoformat(
+                    event["ts"]
+                ):
+                    latest_event = event
+
+            return Tracking(
+                awb,
+                status=data["status"],
+                last_event=f"{latest_event['note']} at {latest_event['location']}",
+            )
+
+        elif tracking_response.status_code == 404:
+            raise ShipmentNotFound(f"Shipment {awb} could not be found")
+
+        else:
+            tracking_response.raise_for_status()
+            raise ValueError("Expected status code either 200 or 404")
 
 
 if __name__ == "__main__":
