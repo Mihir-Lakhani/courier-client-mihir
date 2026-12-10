@@ -7,3 +7,7 @@ class CourierError(Exception):
 
 class ShipmentNotFound(CourierError):
     """Raised when the courier returns HTTP 404 for a shipment."""
+
+
+class CancellationNotAllowed(CourierError):
+    """noting"""

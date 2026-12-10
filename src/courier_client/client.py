@@ -3,7 +3,7 @@ from datetime import date, datetime
 
 import requests
 
-from courier_client.errors import ShipmentNotFound
+from courier_client.errors import CancellationNotAllowed, ShipmentNotFound
 from courier_client.models import Shipment, ShipmentRequest, Tracking
 
 
@@ -133,6 +133,56 @@ class FastShipClient:
         else:
             tracking_response.raise_for_status()
             raise ValueError("Expected status code either 200 or 404")
+
+    def update_address(self, awb: str, address: str) -> bool:
+
+        payload = {"pincode": address}
+
+        url = f"{self.base_url.rstrip('/')}/shipments/{awb}/address"
+
+        try:
+
+            response = self.session.put(
+                url, json=payload, headers=self.session.headers, timeout=self.timeout
+            )
+
+            if response.status_code == 200:
+                return True
+            elif response.status_code == 404:
+                raise ShipmentNotFound(f"Shipment {awb} could not be found")
+            else:
+                response.raise_for_status()
+                raise ValueError("Expected status code either 200 or 404")
+
+        except requests.exceptions.Timeout:
+            raise TimeoutError("FastShip request timed out") from None
+        except requests.exceptions.ConnectionError:
+            raise ConnectionError("Could not connect to FastShip") from None
+
+    def cancel(self, awb: str) -> bool:
+
+        url = f"{self.base_url.rstrip('/')}/shipments/{awb}"
+
+        try:
+
+            response = self.session.delete(
+                url, headers=self.session.headers, timeout=self.timeout
+            )
+
+            if response.status_code == 204:
+                return True
+            elif response.status_code == 404:
+                raise ShipmentNotFound(f"Shipment {awb} could not be found")
+            elif response.status_code == 409:
+                raise CancellationNotAllowed
+            else:
+                response.raise_for_status()
+                raise ValueError("Expected status code either 204, 404 or 409")
+
+        except requests.exceptions.Timeout:
+            raise TimeoutError("FastShip request timed out") from None
+        except requests.exceptions.ConnectionError:
+            raise ConnectionError("Could not connect to FastShip") from None
 
 
 if __name__ == "__main__":
