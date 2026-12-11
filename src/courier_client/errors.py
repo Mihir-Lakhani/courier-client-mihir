@@ -51,3 +51,7 @@ class UpstreamTimeout(CourierError):
 
 class UpstreamUnavailable(CourierError):
     """A connection to the courier could not be established."""
+
+
+class IdempotencyKeyAbsentInHeader(CourierError):
+    pass
