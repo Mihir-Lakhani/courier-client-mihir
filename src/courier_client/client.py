@@ -1,4 +1,5 @@
 import os
+from collections.abc import Iterator
 from datetime import date, datetime
 
 import requests
@@ -154,6 +155,7 @@ class FastShipClient:
         url: str,
         json: dict[str, object] | None = None,
         headers: dict[str, str] | None = None,
+        params: dict[str, str | int] | None = None,
     ) -> requests.Response:
         """Send a request and translate failures into courier exceptions."""
 
@@ -174,6 +176,7 @@ class FastShipClient:
                 timeout=self.timeout,
                 json=json,
                 headers=headers,
+                params=params,
             )
 
         except requests.exceptions.Timeout:
@@ -219,6 +222,36 @@ class FastShipClient:
 
         raise CourierError(message)
 
+    def iter_shipments(
+        self, status: str | None = None, page_size: int = 100
+    ) -> Iterator[Shipment]:
+        """Fetch one page at a time and yield each shipment."""
+
+        if page_size <= 0:
+            raise ValueError("Page size must be greater than zero")
+
+        url = f"{self.base_url.rstrip('/')}/shipments"
+        page: int | None = 1
+
+        while page is not None:
+            params: dict[str, str | int] = {"page": page, "page_size": page_size}
+            if status is not None:
+                params["status"] = status
+
+            response = self._request("GET", url, params=params)
+            if response.status_code != 200:
+                raise ValueError("Expected status code 200 for listing shipments")
+
+            data = response.json()
+            for item in data["items"]:
+                yield Shipment(
+                    awb=item["awb"],
+                    status=item["status"],
+                    eta=date.fromisoformat(item["eta"]),
+                )
+
+            page = data["next_page"]
+
 
 if __name__ == "__main__":
     client = FastShipClient.from_env()
@@ -226,5 +259,14 @@ if __name__ == "__main__":
     print(client.base_url)
     print(client.timeout)
     print(client.safe_headers())
+
+    for shipment in client.iter_shipments(page_size=2):
+        print(shipment)
+
+    # To request shipments one at a time without a for loop:
+    # shipments = client.iter_shipments(page_size=2)
+    # print(next(shipments))  # First shipment
+    # print(next(shipments))  # Second shipment
+    # print(next(shipments))  # Third shipment; fetches the next page if needed
 
     client.session.close()

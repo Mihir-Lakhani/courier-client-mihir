@@ -31,4 +31,16 @@ m06
 10. let each calling method check its expected success code before reading the result
 11. create_shipment expects 201 and returns Shipment; track expects 200 and returns Tracking
 12. update_address expects 200 and returns True; cancel expects 204 and returns True without reading JSON
+
+m08
+1. create iter_shipments(status=None, page_size=100) to go through shipments one page at a time
+2. start from page 1 and send page and page_size as query parameters, not JSON
+3. include the status filter only when one is given
+4. pass params through _request and retry so listing uses our existing error handling
+5. expect status 200, read the page's items and turn each item into a Shipment
+6. yield one shipment at a time; the whole function pauses until the caller asks for the next one
+7. after finishing a page, use next_page from the response to fetch the following page
+8. stop when next_page is None, without collecting every page into one big list
+9. a for loop asks for all shipments one by one; next() lets us ask for one manually
+10. page_size controls how many shipments we fetch per request, not how many each yield gives back
 """
