@@ -11,6 +11,7 @@ def retry(
     timeout: tuple[float, float],
     json: dict[str, object] | None = None,
     headers: dict[str, str] | None = None,
+    params: dict[str, str | int] | None = None,
 ) -> requests.Response:
     """Send a request with up to three attempts when retries are safe."""
 
@@ -41,6 +42,7 @@ def retry(
                 json=json,
                 headers=headers,
                 timeout=timeout,
+                params=params,
             )
         except requests.exceptions.Timeout:
             if not can_retry or attempts == 1:
