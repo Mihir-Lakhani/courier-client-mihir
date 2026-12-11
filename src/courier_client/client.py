@@ -17,6 +17,7 @@ from courier_client.errors import (
     ValidationFailed,
 )
 from courier_client.models import Shipment, ShipmentRequest, Tracking
+from courier_client.retry import retry
 
 
 class FastShipClient:
@@ -158,12 +159,21 @@ class FastShipClient:
 
         try:
 
-            response = self.session.request(
+            # response = self.session.request(
+            #     method=method,
+            #     url=url,
+            #     json=json,
+            #     headers=headers,
+            #     timeout=self.timeout,
+            # )
+
+            response = retry(
+                session=self.session,
                 method=method,
                 url=url,
+                timeout=self.timeout,
                 json=json,
                 headers=headers,
-                timeout=self.timeout,
             )
 
         except requests.exceptions.Timeout:
