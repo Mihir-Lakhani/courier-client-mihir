@@ -3,7 +3,19 @@ from datetime import date, datetime
 
 import requests
 
-from courier_client.errors import CancellationNotAllowed, ShipmentNotFound
+from courier_client.errors import (
+    AuthenticationError,
+    BadRequest,
+    CancellationNotAllowed,
+    ConflictError,
+    CourierError,
+    RateLimited,
+    ServerError,
+    ShipmentNotFound,
+    UpstreamTimeout,
+    UpstreamUnavailable,
+    ValidationFailed,
+)
 from courier_client.models import Shipment, ShipmentRequest, Tracking
 
 
@@ -62,19 +74,10 @@ class FastShipClient:
             "cod_amount": str(request.cod_amount),
         }
 
-        try:
-            response = self.session.post(
-                f"{self.base_url.rstrip('/')}/shipments",
-                json=payload,
-                headers={"Idempotency-Key": idempotency_key},
-                timeout=self.timeout,
-            )
-        except requests.exceptions.Timeout:
-            raise TimeoutError("FastShip request timed out") from None
-        except requests.exceptions.ConnectionError:
-            raise ConnectionError("Could not connect to FastShip") from None
-
-        response.raise_for_status()
+        url = f"{self.base_url.rstrip('/')}/shipments"
+        response = self._request(
+            "POST", url, json=payload, headers={"Idempotency-Key": idempotency_key}
+        )
 
         if response.status_code != 201:
             raise ValueError("Expected code 201 when created")
@@ -95,94 +98,116 @@ class FastShipClient:
 
         url = f"{self.base_url.rstrip('/')}/shipments/{awb}"
 
-        try:
+        response = self._request("GET", url)
 
-            tracking_response = self.session.get(
-                url=url, headers=self.session.headers, timeout=self.timeout
-            )
+        if response.status_code != 200:
+            raise ValueError("Expected status code 200 for tracking")
 
-        except requests.exceptions.Timeout:
-            raise TimeoutError("FastShip request timed out") from None
-        except requests.exceptions.ConnectionError:
-            raise ConnectionError("Could not connect to FastShip") from None
-
-        if tracking_response.status_code == 200:
-
-            data = tracking_response.json()
-
-            if data["events"]:
-                latest_event = data["events"][0]
-            else:
-                raise ValueError("There are no events in the Response")
-
-            for event in data["events"]:
-                if datetime.fromisoformat(latest_event["ts"]) < datetime.fromisoformat(
-                    event["ts"]
-                ):
-                    latest_event = event
-
-            return Tracking(
-                awb,
-                status=data["status"],
-                last_event=f"{latest_event['note']} at {latest_event['location']}",
-            )
-
-        elif tracking_response.status_code == 404:
-            raise ShipmentNotFound(f"Shipment {awb} could not be found")
-
+        data = response.json()
+        if data["events"]:
+            latest_event = data["events"][0]
         else:
-            tracking_response.raise_for_status()
-            raise ValueError("Expected status code either 200 or 404")
+            raise ValueError("There are no events in the Response")
+
+        for event in data["events"]:
+            if datetime.fromisoformat(latest_event["ts"]) < datetime.fromisoformat(
+                event["ts"]
+            ):
+                latest_event = event
+
+        return Tracking(
+            awb,
+            status=data["status"],
+            last_event=f"{latest_event['note']} at {latest_event['location']}",
+        )
 
     def update_address(self, awb: str, address: str) -> bool:
+        """Update the delivery pincode and return True on HTTP 200."""
 
-        payload = {"pincode": address}
+        payload: dict[str, object] = {"pincode": address}
 
         url = f"{self.base_url.rstrip('/')}/shipments/{awb}/address"
 
-        try:
+        response = self._request("PUT", url, json=payload)
 
-            response = self.session.put(
-                url, json=payload, headers=self.session.headers, timeout=self.timeout
-            )
+        if response.status_code != 200:
+            raise ValueError("Expected status code 200 for address update")
 
-            if response.status_code == 200:
-                return True
-            elif response.status_code == 404:
-                raise ShipmentNotFound(f"Shipment {awb} could not be found")
-            else:
-                response.raise_for_status()
-                raise ValueError("Expected status code either 200 or 404")
-
-        except requests.exceptions.Timeout:
-            raise TimeoutError("FastShip request timed out") from None
-        except requests.exceptions.ConnectionError:
-            raise ConnectionError("Could not connect to FastShip") from None
+        return True
 
     def cancel(self, awb: str) -> bool:
+        """Cancel a shipment and return True on HTTP 204 without reading JSON."""
 
         url = f"{self.base_url.rstrip('/')}/shipments/{awb}"
 
+        response = self._request("DELETE", url)
+
+        if response.status_code != 204:
+            raise ValueError("Expected status code 204 for cancellation")
+
+        return True
+
+    def _request(
+        self,
+        method: str,
+        url: str,
+        json: dict[str, object] | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> requests.Response:
+        """Send a request and translate failures into courier exceptions."""
+
         try:
 
-            response = self.session.delete(
-                url, headers=self.session.headers, timeout=self.timeout
+            response = self.session.request(
+                method=method,
+                url=url,
+                json=json,
+                headers=headers,
+                timeout=self.timeout,
             )
 
-            if response.status_code == 204:
-                return True
-            elif response.status_code == 404:
-                raise ShipmentNotFound(f"Shipment {awb} could not be found")
-            elif response.status_code == 409:
-                raise CancellationNotAllowed
-            else:
-                response.raise_for_status()
-                raise ValueError("Expected status code either 204, 404 or 409")
-
         except requests.exceptions.Timeout:
-            raise TimeoutError("FastShip request timed out") from None
+            raise UpstreamTimeout("FastShip request timed out") from None
         except requests.exceptions.ConnectionError:
-            raise ConnectionError("Could not connect to FastShip") from None
+            raise UpstreamUnavailable("Could not connect to FastShip") from None
+
+        status = response.status_code
+        if 200 <= status < 300:
+            return response
+
+        try:
+            error = response.json()["error"]
+        except (requests.exceptions.JSONDecodeError, KeyError, TypeError):
+            error = {}
+
+        if not isinstance(error, dict):
+            error = {}
+
+        default_message = f"FastShip returned HTTP {status} for {url}"
+        message = str(error.get("message", default_message))
+
+        if status == 400:
+            raise BadRequest(message)
+        elif status in (401, 403):
+            raise AuthenticationError(message)
+        elif status == 404:
+            raise ShipmentNotFound(message)
+        elif status == 409 and error.get("code") == "ALREADY_PICKED_UP":
+            raise CancellationNotAllowed(message)
+        elif status == 409:
+            raise ConflictError(message)
+        elif status == 422:
+            raise ValidationFailed(message, details=error)
+        elif status == 429:
+            try:
+                retry_after = float(response.headers["Retry-After"])
+            except (KeyError, ValueError):
+                retry_after = None
+            raise RateLimited(message, retry_after=retry_after)
+        elif status in (500, 502, 503, 504):
+            raise ServerError(message)
+
+        raise CourierError(message)
 
 
 if __name__ == "__main__":
